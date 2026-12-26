@@ -1,5 +1,8 @@
 # Singapore Weather & Air Quality (`data.gov.sg`) for Home Assistant
 
+[![Open your Home Assistant instance and open a repository in the Marketplace.](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=javiervisiedo&repository=ha-singapore-weather-aq&category=integration)
+[![Open your Home Assistant instance and start setting up a new integration.](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start/?domain=sg_weather_aq)
+
 A Home Assistant (**2025.4.0+**) custom integration that pulls real-time weather observations, forecasts, UV index, and regional air quality (PM2.5, PSI, PM10, O₃, NO₂, SO₂, CO) for Singapore from the official **NEA / `data.gov.sg` v2 Real-Time API**.
 
 ## Features
