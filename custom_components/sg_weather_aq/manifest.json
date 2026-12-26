@@ -5,12 +5,12 @@
     "weather_alerts.air_quality_pollen",
     "weather_alerts.forecasts"
   ],
-  "codeowners": ["@visiedo"],
+  "codeowners": ["@javiervisiedo"],
   "config_flow": true,
   "documentation": "https://github.com/javiervisiedo/ha-singapore-weather-aq",
   "integration_type": "service",
   "iot_class": "cloud_polling",
   "issue_tracker": "https://github.com/javiervisiedo/ha-singapore-weather-aq/issues",
   "requirements": [],
-  "version": "1.0.0"
+  "version": "1.1.0"
 }
