@@ -1,0 +1,37 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Singapore Weather & Air Quality",
+        "description": "Configure your location in Singapore to pull NEA real-time weather, forecasts, PSI, PM2.5, and UV data from data.gov.sg. An API key is optional but recommended for higher rate limits.",
+        "data": {
+          "name": "Location Name",
+          "latitude": "Latitude",
+          "longitude": "Longitude",
+          "region": "Air Quality Region",
+          "scan_interval": "Update Interval (minutes)",
+          "api_key": "data.gov.sg API Key (optional)"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Could not connect to data.gov.sg. Please check your network and try again.",
+      "rate_limited": "data.gov.sg rate-limited the request (HTTP 429). Wait a moment or provide a free API key."
+    },
+    "abort": {
+      "already_configured": "This location is already configured."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Singapore Weather & Air Quality Options",
+        "data": {
+          "region": "Air Quality Region",
+          "scan_interval": "Update Interval (minutes)",
+          "api_key": "data.gov.sg API Key (optional)"
+        }
+      }
+    }
+  }
+}
