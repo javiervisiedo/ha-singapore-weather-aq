@@ -61,18 +61,26 @@ MAX_AGE_SLOW = timedelta(hours=6)
 # Sliding-window rate limiter parameters (data.gov.sg enforces 6/10s unauth, 12/10s dev key)
 RATE_LIMIT_WINDOW_SECONDS = 10.5
 RATE_LIMIT_MAX_UNAUTH = 5
-RATE_LIMIT_MAX_AUTH = 10
+RATE_LIMIT_MAX_AUTH = 11
 RATE_LIMIT_RETRY_DEFAULT_SECONDS = 5.0
 RATE_LIMIT_RETRY_MAX_SECONDS = 12.0
+RECENT_RESPONSE_TTL_SECONDS = 30.0
 REQUEST_TIMEOUT_SECONDS = 15
 
-# PSI band options (HA SensorDeviceClass.ENUM)
+# Air quality band options (HA SensorDeviceClass.ENUM)
 PSI_BAND_OPTIONS: list[str] = [
     "Good",
     "Moderate",
     "Unhealthy",
     "Very Unhealthy",
     "Hazardous",
+]
+
+PM25_BAND_OPTIONS: list[str] = [
+    "Normal",
+    "Elevated",
+    "High",
+    "Very High",
 ]
 
 # NEA forecast code -> Home Assistant weather condition

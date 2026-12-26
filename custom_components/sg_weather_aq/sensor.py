@@ -33,7 +33,7 @@ from .api import (
     classify_psi_band,
     classify_uv_band,
 )
-from .const import ATTRIBUTION, PSI_BAND_OPTIONS
+from .const import ATTRIBUTION, PM25_BAND_OPTIONS, PSI_BAND_OPTIONS
 from .coordinator import SgWeatherAqCoordinator
 from .entity import build_device_info
 
@@ -60,6 +60,18 @@ SENSORS: tuple[SgSensorEntityDescription, ...] = (
             "region": d.air_quality.region,
             "band": classify_pm25_band(d.air_quality.pm25_1h),
             "timestamp": d.air_quality.pm25_timestamp,
+        },
+    ),
+    SgSensorEntityDescription(
+        key="pm25_band",
+        translation_key="pm25_band",
+        device_class=SensorDeviceClass.ENUM,
+        options=PM25_BAND_OPTIONS,
+        icon="mdi:blur",
+        value_fn=lambda d: classify_pm25_band(d.air_quality.pm25_1h),
+        attrs_fn=lambda d: {
+            "region": d.air_quality.region,
+            "pm25_1h": d.air_quality.pm25_1h,
         },
     ),
     SgSensorEntityDescription(
@@ -170,6 +182,33 @@ SENSORS: tuple[SgSensorEntityDescription, ...] = (
         },
     ),
     SgSensorEntityDescription(
+        key="apparent_temperature",
+        translation_key="apparent_temperature",
+        device_class=SensorDeviceClass.TEMPERATURE,
+        state_class=SensorStateClass.MEASUREMENT,
+        native_unit_of_measurement=UnitOfTemperature.CELSIUS,
+        suggested_display_precision=1,
+        value_fn=lambda d: d.apparent_temperature,
+        attrs_fn=lambda d: {
+            "temperature_station": d.temperature.station_name,
+            "humidity_station": d.humidity.station_name,
+            "wind_station": d.wind_speed.station_name,
+        },
+    ),
+    SgSensorEntityDescription(
+        key="dew_point",
+        translation_key="dew_point",
+        device_class=SensorDeviceClass.TEMPERATURE,
+        state_class=SensorStateClass.MEASUREMENT,
+        native_unit_of_measurement=UnitOfTemperature.CELSIUS,
+        suggested_display_precision=1,
+        value_fn=lambda d: d.dew_point,
+        attrs_fn=lambda d: {
+            "temperature_station": d.temperature.station_name,
+            "humidity_station": d.humidity.station_name,
+        },
+    ),
+    SgSensorEntityDescription(
         key="humidity",
         translation_key="humidity",
         device_class=SensorDeviceClass.HUMIDITY,
@@ -205,6 +244,7 @@ SENSORS: tuple[SgSensorEntityDescription, ...] = (
         device_class=SensorDeviceClass.WIND_SPEED,
         state_class=SensorStateClass.MEASUREMENT,
         native_unit_of_measurement=UnitOfSpeed.KNOTS,
+        suggested_unit_of_measurement=UnitOfSpeed.KILOMETERS_PER_HOUR,
         suggested_display_precision=1,
         value_fn=lambda d: d.wind_speed.value,
         attrs_fn=lambda d: {

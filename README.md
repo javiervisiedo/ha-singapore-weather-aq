@@ -8,17 +8,18 @@ A Home Assistant (**2025.4.0+**) custom integration that pulls real-time weather
 ## Features
 
 - **Location-aware (no manual station IDs):** Uses your Home Assistant coordinates (or any Singapore lat/lon) to automatically pick the nearest NEA reporting station per metric (temperature, humidity, rainfall, wind speed, wind direction), the nearest 2-hour planning area, and the nearest air quality region (`north`, `south`, `east`, `west`, `central`).
-- **Sliding-window rate limiting & staggered caching:** Respects `data.gov.sg` v2's 10-second rolling limits (**5 req / 10.5s** unauthenticated, **10 req / 10.5s** with an API key) shared across all configured locations, performs a single `Retry-After`-aware retry on HTTP 429, staggers slow-endpoint TTLs (`55–63 min`), and evicts overly stale cache entries so entities properly become `unavailable` during prolonged outages.
-- **Native Home Assistant `weather` entity (`SingleCoordinatorWeatherEntity`):** Live-updating condition (day/night aware), temperature, humidity, wind speed & bearing, UV index (automatically `0` overnight when NEA stops publishing UV), plus `FORECAST_DAILY` (4-day outlook) and `FORECAST_HOURLY` (24-hour regional periods with time-of-day temperature estimation).
-- **16 typed sensors** with proper `device_class`, `state_class` (including `MEASUREMENT_ANGLE` for wind direction and `ENUM` for Air Quality Band), `suggested_display_precision`, and full entity translations.
+- **Sliding-window rate limiting & fast cold starts:** Respects `data.gov.sg` v2's 10-second rolling limits (**5 req / 10.5s** unauthenticated, **11 req / 10.5s** with an API key) shared across all configured locations, deduplicates recent responses for 30s (reusing the config-flow check on startup), fetches due endpoints concurrently, skips unnecessary nighttime cold-start UV fetches, staggers slow-endpoint TTLs (`55–63 min`), and evicts overly stale cache entries during prolonged outages.
+- **Native Home Assistant `weather` entity (`SingleCoordinatorWeatherEntity`):** Live-updating condition (day/night aware), temperature, computed **Feels Like** (Steadman apparent temperature) and **Dew Point** (Magnus-Tetens), humidity, wind speed & bearing, UV index (`0` overnight), `FORECAST_DAILY` (4-day outlook), and densified 1-hour `FORECAST_HOURLY` steps (smooth diurnal temperature curve + immediate 2 hours anchored to your local planning area).
+- **19 typed sensors** with proper `device_class`, `state_class` (including `MEASUREMENT_ANGLE` for wind direction and `ENUM` for Air Quality Band & 1-Hour PM2.5 Band), `suggested_display_precision`, `km/h` suggested wind display unit, and full entity translations.
 - **Diagnostics & Re-authentication:** Built-in `diagnostics.py` (with API key and coordinates redacted) and automatic re-auth flow if a configured API key is rejected (`HTTP 401/403`).
 
-## Entities Created
+## Entities Created (1 Weather + 19 Sensors)
 
 | Platform | Entity | Source Endpoint | Unit / Values |
 | :--- | :--- | :--- | :--- |
-| `weather` | Singapore Weather | `two-hr-forecast`, `twenty-four-hr-forecast`, `four-day-outlook`, stations | Native HA weather + live forecasts |
+| `weather` | Singapore | `two-hr-forecast`, `twenty-four-hr-forecast`, `four-day-outlook`, stations | Native HA weather + densified hourly & 4-day forecasts |
 | `sensor` | PM2.5 (1-Hour) | `pm25` | `µg/m³` (+ NEA band attr) |
+| `sensor` | PM2.5 Band (1-Hour) | `pm25` | Enum: `Normal`, `Elevated`, `High`, `Very High` |
 | `sensor` | PM2.5 (24-Hour) | `psi` | `µg/m³` |
 | `sensor` | PM10 (24-Hour) | `psi` | `µg/m³` |
 | `sensor` | PSI (24-Hour) | `psi` | AQI (+ NEA band attr) |
@@ -28,9 +29,11 @@ A Home Assistant (**2025.4.0+**) custom integration that pulls real-time weather
 | `sensor` | SO₂ (24-Hour) | `psi` | `µg/m³` |
 | `sensor` | CO (8-Hour Max) | `psi` | `mg/m³` |
 | `sensor` | Temperature | `air-temperature` | `°C` |
+| `sensor` | Feels Like Temperature | Computed (Steadman) | `°C` |
+| `sensor` | Dew Point | Computed (Magnus-Tetens) | `°C` |
 | `sensor` | Humidity | `relative-humidity` | `%` |
 | `sensor` | Rainfall (5-Min) | `rainfall` | `mm` |
-| `sensor` | Wind Speed | `wind-speed` | `kn` (auto-convertible in HA) |
+| `sensor` | Wind Speed | `wind-speed` | `kn` native (`km/h` suggested display) |
 | `sensor` | Wind Direction | `wind-direction` | `°` (`MEASUREMENT_ANGLE`) |
 | `sensor` | UV Index | `uv` | `UV index` (+ WHO band attr, `0` overnight) |
 | `sensor` | 2-Hour Forecast | `two-hr-forecast` | NEA forecast text |
@@ -43,9 +46,9 @@ A Home Assistant (**2025.4.0+**) custom integration that pulls real-time weather
 ## Installation
 
 ### Home Assistant Marketplace / HACS (Custom Repository)
-1. Open **Settings > Marketplace** (or HACS on HA ≤ 2026.10) and add `https://github.com/javiervisiedo/ha-singapore-weather-aq` as a custom **Integration**.
+1. Click the **Open in Marketplace** button above (or add `https://github.com/javiervisiedo/ha-singapore-weather-aq` as a custom **Integration** in **Settings > Marketplace** / HACS).
 2. Download the integration and restart Home Assistant (**Settings > System > Restart**).
-3. Go to **Settings > Devices & Services > Add Integration** and search for **Singapore Weather & Air Quality (data.gov.sg)**.
+3. Click **Add Integration** above (or go to **Settings > Devices & Services > Add Integration**) and configure **Singapore Weather & Air Quality (data.gov.sg)**.
 
 ### Manual Installation
 1. Copy `custom_components/sg_weather_aq` into your Home Assistant `/config/custom_components/` directory.
@@ -53,7 +56,7 @@ A Home Assistant (**2025.4.0+**) custom integration that pulls real-time weather
 
 ## Configuration Options
 
-- **Location Name:** Friendly name for the device/entities (default: `Singapore`).
+- **Location Name:** Friendly name for the device/entities (default: `Singapore`, producing clean slugs like `weather.singapore` and `sensor.singapore_pm2_5_1_hour`).
 - **Latitude / Longitude:** Pre-filled from your Home Assistant Home zone if inside Singapore (`1.1–1.55°N, 103.5–104.5°E`).
 - **Air Quality Region:** `Auto (nearest region)` or override to `North`, `South`, `East`, `West`, or `Central`.
 - **2-Hour Forecast Planning Area (Options):** `auto` (nearest planning area) or pick any NEA planning area from the dropdown.

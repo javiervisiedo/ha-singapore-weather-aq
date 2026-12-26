@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta
+import math
 from typing import Any
 
 from homeassistant.components.weather import (
@@ -12,32 +14,71 @@ from homeassistant.components.weather import (
 from homeassistant.const import UnitOfSpeed, UnitOfTemperature
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.util import dt as dt_util
 from homeassistant.util.unit_conversion import SpeedConverter
 
 from . import SgWeatherAqConfigEntry
-from .api import SGT_TZ, ForecastPeriod, parse_iso_datetime
+from .api import SGT_TZ, ForecastPeriod, map_nea_condition, parse_iso_datetime
 from .const import ATTRIBUTION
 from .coordinator import SgWeatherAqCoordinator
 from .entity import build_device_info
 
+MAX_HOURLY_FORECAST_STEPS = 24
+
+
+def _interpolate_diurnal_temperature(
+    hour_sgt: int, temp_low: float | None, temp_high: float | None
+) -> float | None:
+    """Smoothly interpolate temperature across the Singapore diurnal cycle.
+
+    Uses a piecewise cosine curve with trough at 05:00 SGT and peak at 14:00 SGT.
+    """
+    if temp_low is None and temp_high is None:
+        return None
+    if temp_low is None:
+        return temp_high
+    if temp_high is None:
+        return temp_low
+
+    if 5 <= hour_sgt <= 14:
+        phase = (hour_sgt - 5) / 9.0
+        fraction = 0.5 * (1.0 - math.cos(math.pi * phase))
+    else:
+        hours_since_peak = (hour_sgt - 14) % 24
+        phase = hours_since_peak / 15.0
+        fraction = 0.5 * (1.0 + math.cos(math.pi * phase))
+
+    return round(temp_low + fraction * (temp_high - temp_low), 1)
+
 
 def _estimate_period_temperature(item: ForecastPeriod) -> float | None:
-    """Estimate a sensible temperature for a multi-hour period from the 24h range."""
-    if item.temp_low is None and item.temp_high is None:
-        return None
-    if item.temp_low is None:
-        return item.temp_high
-    if item.temp_high is None:
-        return item.temp_low
-
+    """Estimate temperature for a single ForecastPeriod from its SGT start hour."""
     start_dt = parse_iso_datetime(item.datetime)
     if start_dt is not None:
-        sgt_hour = start_dt.astimezone(SGT_TZ).hour
-        if sgt_hour < 7 or sgt_hour >= 22:
-            return item.temp_low
-        if 11 <= sgt_hour < 17:
-            return item.temp_high
-    return round((item.temp_low + item.temp_high) / 2, 1)
+        return _interpolate_diurnal_temperature(
+            start_dt.astimezone(SGT_TZ).hour, item.temp_low, item.temp_high
+        )
+    if item.temp_low is not None and item.temp_high is not None:
+        return round((item.temp_low + item.temp_high) / 2, 1)
+    return item.temp_high if item.temp_high is not None else item.temp_low
+
+
+def _resolve_slot_condition(
+    period: ForecastPeriod, *, is_night: bool
+) -> str | None:
+    """Re-evaluate condition for an hourly slot with day/night awareness."""
+    if period.native_text or period.native_code:
+        mapped = map_nea_condition(
+            text=period.native_text, code=period.native_code, is_night=is_night
+        )
+        if mapped is not None:
+            return mapped
+    cond = period.condition
+    if is_night and cond == "sunny":
+        return "clear-night"
+    if not is_night and cond == "clear-night":
+        return "sunny"
+    return cond
 
 
 def _kmh_to_knots(speed_kmh: float) -> float:
@@ -92,6 +133,16 @@ class SgWeatherEntity(SingleCoordinatorWeatherEntity[SgWeatherAqCoordinator]):
     def native_temperature(self) -> float | None:
         """Return the nearest-station temperature in Celsius."""
         return self.coordinator.data.temperature.value
+
+    @property
+    def native_apparent_temperature(self) -> float | None:
+        """Return computed Steadman apparent temperature ('feels like') in Celsius."""
+        return self.coordinator.data.apparent_temperature
+
+    @property
+    def native_dew_point(self) -> float | None:
+        """Return computed Magnus-Tetens dew point in Celsius."""
+        return self.coordinator.data.dew_point
 
     @property
     def humidity(self) -> float | None:
@@ -152,19 +203,77 @@ class SgWeatherEntity(SingleCoordinatorWeatherEntity[SgWeatherAqCoordinator]):
 
     @callback
     def _async_forecast_hourly(self) -> list[Forecast] | None:
-        """Return the 24-hour regional period forecasts."""
+        """Return densified 1-hour forecast steps anchored with the 2-hour local forecast."""
+        data = self.coordinator.data
+        ref_now = data.reference_time or dt_util.utcnow()
+        current_hour = ref_now.astimezone(SGT_TZ).replace(
+            minute=0, second=0, microsecond=0
+        )
+
         forecasts: list[Forecast] = []
-        for item in self.coordinator.data.hourly_forecast:
-            entry: Forecast = {
-                "datetime": item.datetime,
-                "condition": item.condition,
-                "native_temperature": _estimate_period_temperature(item),
-            }
-            if item.humidity_high is not None:
-                entry["humidity"] = item.humidity_high
-            if item.wind_speed_kmh is not None:
-                entry["native_wind_speed"] = _kmh_to_knots(item.wind_speed_kmh)
-            if item.wind_bearing is not None:
-                entry["wind_bearing"] = item.wind_bearing
-            forecasts.append(entry)
+        seen_slots: set[datetime] = set()
+
+        for item in data.hourly_forecast:
+            if len(forecasts) >= MAX_HOURLY_FORECAST_STEPS:
+                break
+
+            start_dt = parse_iso_datetime(item.datetime)
+            end_dt = parse_iso_datetime(item.end_datetime)
+
+            # Backward-compatible path when ForecastPeriod has no end_datetime
+            if start_dt is None or end_dt is None or end_dt <= start_dt:
+                entry: Forecast = {
+                    "datetime": item.datetime,
+                    "condition": item.condition,
+                    "native_temperature": _estimate_period_temperature(item),
+                }
+                if item.humidity_high is not None:
+                    entry["humidity"] = item.humidity_high
+                if item.wind_speed_kmh is not None:
+                    entry["native_wind_speed"] = _kmh_to_knots(item.wind_speed_kmh)
+                if item.wind_bearing is not None:
+                    entry["wind_bearing"] = item.wind_bearing
+                forecasts.append(entry)
+                continue
+
+            start_sgt = start_dt.astimezone(SGT_TZ).replace(
+                minute=0, second=0, microsecond=0
+            )
+            end_sgt = end_dt.astimezone(SGT_TZ)
+            slot_dt = max(start_sgt, current_hour)
+
+            while slot_dt < end_sgt and len(forecasts) < MAX_HOURLY_FORECAST_STEPS:
+                if slot_dt not in seen_slots:
+                    seen_slots.add(slot_dt)
+                    slot_is_night = slot_dt.hour < 7 or slot_dt.hour >= 19
+                    delta = slot_dt - current_hour
+
+                    if (
+                        timedelta(0) <= delta < timedelta(hours=2)
+                        and data.two_hour_forecast
+                    ):
+                        condition = map_nea_condition(
+                            text=data.two_hour_forecast, is_night=slot_is_night
+                        )
+                    else:
+                        condition = _resolve_slot_condition(
+                            item, is_night=slot_is_night
+                        )
+
+                    entry = {
+                        "datetime": slot_dt.isoformat(),
+                        "condition": condition,
+                        "native_temperature": _interpolate_diurnal_temperature(
+                            slot_dt.hour, item.temp_low, item.temp_high
+                        ),
+                    }
+                    if item.humidity_high is not None:
+                        entry["humidity"] = item.humidity_high
+                    if item.wind_speed_kmh is not None:
+                        entry["native_wind_speed"] = _kmh_to_knots(item.wind_speed_kmh)
+                    if item.wind_bearing is not None:
+                        entry["wind_bearing"] = item.wind_bearing
+                    forecasts.append(entry)
+                slot_dt += timedelta(hours=1)
+
         return forecasts

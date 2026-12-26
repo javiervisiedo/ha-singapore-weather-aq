@@ -62,6 +62,28 @@ class TestSgWeatherAqParsers(unittest.TestCase):
         self.assertGreater(dist, 16.0)
         self.assertLess(dist, 19.0)
 
+    def test_dew_point_and_apparent_temperature(self) -> None:
+        # Tropical Singapore baseline: 30°C, 80% RH
+        self.assertEqual(api.compute_dew_point_c(30.0, 80.0), 26.2)
+        self.assertEqual(api.compute_apparent_temperature_c(30.0, 80.0, 0.0), 37.2)
+        # Wind lowers apparent temperature
+        at_calm = api.compute_apparent_temperature_c(30.0, 80.0, 0.0)
+        at_windy = api.compute_apparent_temperature_c(30.0, 80.0, 10.0)
+        assert at_calm is not None and at_windy is not None
+        self.assertLess(at_windy, at_calm)
+        # Invalid / missing inputs return None safely
+        self.assertIsNone(api.compute_dew_point_c(None, 80.0))
+        self.assertIsNone(api.compute_dew_point_c(30.0, None))
+        self.assertIsNone(api.compute_dew_point_c(30.0, 0.0))
+        self.assertIsNone(api.compute_dew_point_c(30.0, -5.0))
+        self.assertIsNone(api.compute_apparent_temperature_c(None, 80.0))
+        self.assertIsNone(api.compute_apparent_temperature_c(30.0, 0.0))
+        # Clamping RH > 100 behaves identically to 100%
+        self.assertEqual(
+            api.compute_dew_point_c(28.0, 120.0),
+            api.compute_dew_point_c(28.0, 100.0),
+        )
+
     def test_map_nea_condition_day_night_and_extended_codes(self) -> None:
         self.assertEqual(api.map_nea_condition(text="Fair (Day)"), "sunny")
         self.assertEqual(
@@ -274,7 +296,9 @@ class TestSgWeatherAqParsers(unittest.TestCase):
         self.assertEqual(gen, "Fair")
         self.assertEqual(len(periods), 2)
         self.assertEqual(periods[0].condition, "sunny")
+        self.assertEqual(periods[0].end_datetime, "2026-12-26T18:00:00+08:00")
         self.assertEqual(periods[1].condition, "clear-night")
+        self.assertEqual(periods[1].end_datetime, "2026-12-27T06:00:00+08:00")
         self.assertIsNone(periods[0].wind_bearing)
 
     def test_extract_two_hr_areas(self) -> None:
@@ -389,6 +413,32 @@ class TestSgDataGovClient(unittest.IsolatedAsyncioTestCase):
         # 6th request must wait until 100.0 + 10.5 = 110.5 (now is 100.5 -> wait 10.0s)
         await limiter.acquire()
         self.assertEqual(sleeps, [10.0])
+
+    async def test_recent_response_deduplication(self) -> None:
+        now = [100.0]
+        session = _FakeSession(
+            [
+                _FakeResponse(200, {"code": 0, "data": {"seq": 1}}),
+                _FakeResponse(200, {"code": 0, "data": {"seq": 2}}),
+            ]
+        )
+        client = api.SgDataGovClient(
+            session,
+            clock=lambda: now[0],
+            recent_ttl_seconds=30.0,
+        )
+        r1 = await client.fetch_endpoint("two-hr-forecast")
+        now[0] += 5.0
+        r2 = await client.fetch_endpoint("two-hr-forecast")
+        self.assertEqual(r1["data"]["seq"], 1)
+        self.assertEqual(r2["data"]["seq"], 1)
+        self.assertEqual(len(session.calls), 1)
+
+        # After TTL expires, fetches again
+        now[0] += 30.0
+        r3 = await client.fetch_endpoint("two-hr-forecast")
+        self.assertEqual(r3["data"]["seq"], 2)
+        self.assertEqual(len(session.calls), 2)
 
 
 if __name__ == "__main__":

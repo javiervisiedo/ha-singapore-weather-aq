@@ -1,6 +1,10 @@
 {
   "domain": "sg_weather_aq",
   "name": "Singapore Weather & Air Quality (data.gov.sg)",
+  "categories": [
+    "weather_alerts.air_quality_pollen",
+    "weather_alerts.forecasts"
+  ],
   "codeowners": ["@visiedo"],
   "config_flow": true,
   "documentation": "https://github.com/javiervisiedo/ha-singapore-weather-aq",

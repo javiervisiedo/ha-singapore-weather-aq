@@ -66,6 +66,9 @@
       "pm25_1h": {
         "name": "PM2.5 (1-Hour)"
       },
+      "pm25_band": {
+        "name": "PM2.5 Band (1-Hour)"
+      },
       "pm25_24h": {
         "name": "PM2.5 (24-Hour)"
       },
@@ -92,6 +95,12 @@
       },
       "temperature": {
         "name": "Temperature"
+      },
+      "apparent_temperature": {
+        "name": "Feels Like Temperature"
+      },
+      "dew_point": {
+        "name": "Dew Point"
       },
       "humidity": {
         "name": "Humidity"

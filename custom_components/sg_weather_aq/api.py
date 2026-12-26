@@ -24,6 +24,7 @@ from .const import (
     RATE_LIMIT_RETRY_DEFAULT_SECONDS,
     RATE_LIMIT_RETRY_MAX_SECONDS,
     RATE_LIMIT_WINDOW_SECONDS,
+    RECENT_RESPONSE_TTL_SECONDS,
     REQUEST_TIMEOUT_SECONDS,
 )
 
@@ -82,6 +83,7 @@ class ForecastPeriod:
 
     datetime: str
     condition: str | None
+    end_datetime: str | None = None
     native_text: str | None = None
     native_code: str | None = None
     summary: str | None = None
@@ -115,6 +117,54 @@ class SgWeatherAqData:
     air_quality: AirQualityReadings = field(default_factory=AirQualityReadings)
     hourly_forecast: list[ForecastPeriod] = field(default_factory=list)
     daily_forecast: list[ForecastPeriod] = field(default_factory=list)
+    reference_time: datetime | None = None
+
+    @property
+    def dew_point(self) -> float | None:
+        """Return computed dew point in Celsius."""
+        return compute_dew_point_c(self.temperature.value, self.humidity.value)
+
+    @property
+    def apparent_temperature(self) -> float | None:
+        """Return computed Steadman apparent temperature ('feels like') in Celsius."""
+        return compute_apparent_temperature_c(
+            self.temperature.value,
+            self.humidity.value,
+            self.wind_speed.value,
+        )
+
+
+def compute_dew_point_c(
+    temp_c: float | None, humidity_pct: float | None
+) -> float | None:
+    """Compute dew point (°C) using the Magnus-Tetens approximation."""
+    if temp_c is None or humidity_pct is None or humidity_pct <= 0:
+        return None
+    rh = max(1.0, min(100.0, float(humidity_pct)))
+    a = 17.625
+    b = 243.04
+    gamma = math.log(rh / 100.0) + (a * temp_c) / (b + temp_c)
+    return round((b * gamma) / (a - gamma), 1)
+
+
+def compute_apparent_temperature_c(
+    temp_c: float | None,
+    humidity_pct: float | None,
+    wind_speed_knots: float | None = None,
+) -> float | None:
+    """Compute Australian BoM / Steadman apparent temperature (°C)."""
+    if temp_c is None or humidity_pct is None or humidity_pct <= 0:
+        return None
+    rh = max(1.0, min(100.0, float(humidity_pct)))
+    v_ms = (
+        float(wind_speed_knots) * 0.514444
+        if wind_speed_knots is not None and wind_speed_knots >= 0
+        else 0.0
+    )
+    vapor_pressure_hpa = (rh / 100.0) * 6.105 * math.exp(
+        (17.27 * temp_c) / (237.7 + temp_c)
+    )
+    return round(temp_c + 0.33 * vapor_pressure_hpa - 0.70 * v_ms - 4.00, 1)
 
 
 def haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
@@ -537,8 +587,9 @@ def parse_twenty_four_hr_forecast(
         if not start:
             continue
 
+        end_str = tp.get("end")
         if now is not None:
-            end_dt = parse_iso_datetime(tp.get("end"))
+            end_dt = parse_iso_datetime(end_str)
             if end_dt is not None and end_dt <= now:
                 continue
 
@@ -562,6 +613,7 @@ def parse_twenty_four_hr_forecast(
         periods_out.append(
             ForecastPeriod(
                 datetime=start,
+                end_datetime=end_str if isinstance(end_str, str) else None,
                 condition=map_nea_condition(text=text, code=code, is_night=is_night),
                 native_text=text,
                 native_code=code,
@@ -738,16 +790,22 @@ class SgDataGovClient:
         api_key: str | None = None,
         *,
         rate_limiter: SlidingWindowRateLimiter | None = None,
+        clock: Callable[[], float] = time.monotonic,
         sleeper: Callable[[float], Awaitable[Any]] = asyncio.sleep,
+        recent_ttl_seconds: float = RECENT_RESPONSE_TTL_SECONDS,
     ) -> None:
         self._session = session
         self._api_key = api_key.strip() if api_key else None
+        self._clock = clock
         self._sleeper = sleeper
+        self._recent_ttl_seconds = recent_ttl_seconds
+        self._recent_cache: dict[str, tuple[float, dict[str, Any]]] = {}
         self._rate_limiter = rate_limiter or SlidingWindowRateLimiter(
             max_requests=(
                 RATE_LIMIT_MAX_AUTH if self._api_key else RATE_LIMIT_MAX_UNAUTH
             ),
             window_seconds=RATE_LIMIT_WINDOW_SECONDS,
+            clock=clock,
             sleeper=sleeper,
         )
 
@@ -801,12 +859,19 @@ class SgDataGovClient:
                     raise SgApiError(
                         f"Unexpected response on '{endpoint}' (code={code}): {error_msg}"
                     )
+                if self._recent_ttl_seconds > 0:
+                    self._recent_cache[endpoint] = (self._clock(), payload)
                 return payload
         except (aiohttp.ClientError, TimeoutError) as err:
             raise SgApiError(f"Connection error on '{endpoint}': {err}") from err
 
     async def fetch_endpoint(self, endpoint: str) -> dict[str, Any]:
-        """Fetch an endpoint with a single automatic retry on HTTP 429."""
+        """Fetch an endpoint with short-lived dedup memoization and single 429 retry."""
+        if self._recent_ttl_seconds > 0 and endpoint in self._recent_cache:
+            cached_at, cached_payload = self._recent_cache[endpoint]
+            if (self._clock() - cached_at) <= self._recent_ttl_seconds:
+                return cached_payload
+
         try:
             return await self._request_once(endpoint)
         except SgRateLimitError as err:

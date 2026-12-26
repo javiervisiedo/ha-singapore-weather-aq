@@ -251,6 +251,7 @@ def install_stubs() -> None:
         device_class: Any = None
         state_class: Any = None
         native_unit_of_measurement: str | None = None
+        suggested_unit_of_measurement: str | None = None
         suggested_display_precision: int | None = None
         options: list[str] | None = None
         icon: str | None = None

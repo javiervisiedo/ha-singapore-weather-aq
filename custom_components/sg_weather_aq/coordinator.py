@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timedelta
 import logging
 from typing import Any
@@ -153,20 +154,31 @@ class SgWeatherAqCoordinator(DataUpdateCoordinator[SgWeatherAqData]):
             return False
 
     async def _async_update_data(self) -> SgWeatherAqData:
-        """Fetch real-time observations and stale forecast/AQ endpoints."""
+        """Fetch real-time observations and stale forecast/AQ endpoints concurrently."""
         now = dt_util.utcnow()
+        is_night = self._is_night()
         endpoints_to_fetch: list[str] = list(FAST_ENDPOINTS)
 
         if self._is_stale(EP_TWO_HR_FORECAST, TTL_TWO_HR_FORECAST, now):
             endpoints_to_fetch.append(EP_TWO_HR_FORECAST)
 
         for ep in SLOW_ENDPOINTS:
+            # At night, skip cold-start UV fetch since UV resolves to 0.0 overnight
+            if ep == EP_UV and is_night and EP_UV not in self._cache:
+                continue
             if self._is_stale(ep, TTL_SLOW_ENDPOINTS[ep], now):
                 endpoints_to_fetch.append(ep)
 
+        results = await asyncio.gather(
+            *(self._refresh_endpoint(ep, now) for ep in endpoints_to_fetch),
+            return_exceptions=True,
+        )
+
         any_success = False
-        for ep in endpoints_to_fetch:
-            if await self._refresh_endpoint(ep, now):
+        for res in results:
+            if isinstance(res, BaseException):
+                raise res
+            if res:
                 any_success = True
 
         self._evict_expired_cache(now)
@@ -199,7 +211,6 @@ class SgWeatherAqCoordinator(DataUpdateCoordinator[SgWeatherAqData]):
         daily = parse_four_day_outlook(self._cache.get(EP_FOUR_DAY_OUTLOOK))
         uv_val, uv_ts = parse_uv_index(self._cache.get(EP_UV))
 
-        is_night = self._is_night()
         if is_night:
             uv_dt = parse_iso_datetime(uv_ts)
             if uv_val is None or uv_dt is None or (now - uv_dt) > UV_STALE_NIGHT_THRESHOLD:
@@ -235,6 +246,7 @@ class SgWeatherAqCoordinator(DataUpdateCoordinator[SgWeatherAqData]):
             air_quality=aq,
             hourly_forecast=hourly,
             daily_forecast=daily,
+            reference_time=now,
         )
 
     def _is_night(self) -> bool:
