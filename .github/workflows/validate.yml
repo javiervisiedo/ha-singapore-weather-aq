@@ -1,0 +1,46 @@
+name: Validate
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Compile check
+        run: python3 -m compileall -q custom_components tests
+      - name: Validate JSON and translation parity
+        run: |
+          python3 -c "
+          import glob, json
+          for path in glob.glob('**/*.json', recursive=True):
+              with open(path, encoding='utf-8') as fh:
+                  json.load(fh)
+          s = json.load(open('custom_components/sg_weather_aq/strings.json', encoding='utf-8'))
+          t = json.load(open('custom_components/sg_weather_aq/translations/en.json', encoding='utf-8'))
+          assert s == t, 'strings.json and translations/en.json differ'
+          print('JSON & translations OK')
+          "
+      - name: Run unit tests
+        run: python3 -m unittest discover -s tests -v
+
+  hassfest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: home-assistant/actions/hassfest@master
+
+  hacs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hacs/action@main
+        with:
+          category: integration

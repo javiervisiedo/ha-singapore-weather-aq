@@ -6,18 +6,48 @@ from typing import Any
 
 from homeassistant.components.weather import (
     Forecast,
-    WeatherEntity,
+    SingleCoordinatorWeatherEntity,
     WeatherEntityFeature,
 )
 from homeassistant.const import UnitOfSpeed, UnitOfTemperature
-from homeassistant.core import HomeAssistant
-from homeassistant.helpers.device_registry import DeviceEntryType, DeviceInfo
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
-from homeassistant.helpers.update_coordinator import CoordinatorEntity
+from homeassistant.util.unit_conversion import SpeedConverter
 
 from . import SgWeatherAqConfigEntry
-from .const import ATTRIBUTION, DOMAIN, MANUFACTURER
+from .api import SGT_TZ, ForecastPeriod, parse_iso_datetime
+from .const import ATTRIBUTION
 from .coordinator import SgWeatherAqCoordinator
+from .entity import build_device_info
+
+
+def _estimate_period_temperature(item: ForecastPeriod) -> float | None:
+    """Estimate a sensible temperature for a multi-hour period from the 24h range."""
+    if item.temp_low is None and item.temp_high is None:
+        return None
+    if item.temp_low is None:
+        return item.temp_high
+    if item.temp_high is None:
+        return item.temp_low
+
+    start_dt = parse_iso_datetime(item.datetime)
+    if start_dt is not None:
+        sgt_hour = start_dt.astimezone(SGT_TZ).hour
+        if sgt_hour < 7 or sgt_hour >= 22:
+            return item.temp_low
+        if 11 <= sgt_hour < 17:
+            return item.temp_high
+    return round((item.temp_low + item.temp_high) / 2, 1)
+
+
+def _kmh_to_knots(speed_kmh: float) -> float:
+    """Convert km/h to knots using Home Assistant's unit converter."""
+    return round(
+        SpeedConverter.convert(
+            speed_kmh, UnitOfSpeed.KILOMETERS_PER_HOUR, UnitOfSpeed.KNOTS
+        ),
+        1,
+    )
 
 
 async def async_setup_entry(
@@ -30,7 +60,7 @@ async def async_setup_entry(
     async_add_entities([SgWeatherEntity(coordinator, entry)])
 
 
-class SgWeatherEntity(CoordinatorEntity[SgWeatherAqCoordinator], WeatherEntity):
+class SgWeatherEntity(SingleCoordinatorWeatherEntity[SgWeatherAqCoordinator]):
     """Home Assistant weather entity backed by data.gov.sg NEA APIs."""
 
     _attr_has_entity_name = True
@@ -49,13 +79,8 @@ class SgWeatherEntity(CoordinatorEntity[SgWeatherAqCoordinator], WeatherEntity):
     ) -> None:
         super().__init__(coordinator)
         self._attr_unique_id = f"{entry.entry_id}_weather"
-        self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, entry.entry_id)},
-            name=f"Singapore Weather ({coordinator.location_name})",
-            manufacturer=MANUFACTURER,
-            model="NEA Real-Time Weather & Air Quality",
-            entry_type=DeviceEntryType.SERVICE,
-            configuration_url="https://data.gov.sg",
+        self._attr_device_info = build_device_info(
+            entry.entry_id, coordinator.location_name
         )
 
     @property
@@ -105,7 +130,8 @@ class SgWeatherEntity(CoordinatorEntity[SgWeatherAqCoordinator], WeatherEntity):
             "wind_station": data.wind_speed.station_name,
         }
 
-    async def async_forecast_daily(self) -> list[Forecast] | None:
+    @callback
+    def _async_forecast_daily(self) -> list[Forecast] | None:
         """Return the 4-day daily weather outlook."""
         forecasts: list[Forecast] = []
         for item in self.coordinator.data.daily_forecast:
@@ -118,27 +144,26 @@ class SgWeatherEntity(CoordinatorEntity[SgWeatherAqCoordinator], WeatherEntity):
             if item.humidity_high is not None:
                 entry["humidity"] = item.humidity_high
             if item.wind_speed_kmh is not None:
-                # Convert km/h to knots to match native_wind_speed_unit
-                entry["native_wind_speed"] = round(item.wind_speed_kmh / 1.852, 1)
+                entry["native_wind_speed"] = _kmh_to_knots(item.wind_speed_kmh)
             if item.wind_bearing is not None:
                 entry["wind_bearing"] = item.wind_bearing
             forecasts.append(entry)
         return forecasts
 
-    async def async_forecast_hourly(self) -> list[Forecast] | None:
+    @callback
+    def _async_forecast_hourly(self) -> list[Forecast] | None:
         """Return the 24-hour regional period forecasts."""
         forecasts: list[Forecast] = []
         for item in self.coordinator.data.hourly_forecast:
             entry: Forecast = {
                 "datetime": item.datetime,
                 "condition": item.condition,
-                "native_temperature": item.temp_high,
-                "native_templow": item.temp_low,
+                "native_temperature": _estimate_period_temperature(item),
             }
             if item.humidity_high is not None:
                 entry["humidity"] = item.humidity_high
             if item.wind_speed_kmh is not None:
-                entry["native_wind_speed"] = round(item.wind_speed_kmh / 1.852, 1)
+                entry["native_wind_speed"] = _kmh_to_knots(item.wind_speed_kmh)
             if item.wind_bearing is not None:
                 entry["wind_bearing"] = item.wind_bearing
             forecasts.append(entry)

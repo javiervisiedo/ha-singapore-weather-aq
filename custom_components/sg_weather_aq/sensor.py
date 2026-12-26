@@ -23,7 +23,6 @@ from homeassistant.const import (
     UnitOfTemperature,
 )
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers.device_registry import DeviceEntryType, DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
@@ -34,8 +33,9 @@ from .api import (
     classify_psi_band,
     classify_uv_band,
 )
-from .const import ATTRIBUTION, DOMAIN, MANUFACTURER
+from .const import ATTRIBUTION, PSI_BAND_OPTIONS
 from .coordinator import SgWeatherAqCoordinator
+from .entity import build_device_info
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -50,10 +50,11 @@ SENSORS: tuple[SgSensorEntityDescription, ...] = (
     # --- Air Quality (Regional) ---
     SgSensorEntityDescription(
         key="pm25_1h",
-        name="PM2.5 (1-Hour)",
+        translation_key="pm25_1h",
         device_class=SensorDeviceClass.PM25,
         state_class=SensorStateClass.MEASUREMENT,
         native_unit_of_measurement=CONCENTRATION_MICROGRAMS_PER_CUBIC_METER,
+        suggested_display_precision=0,
         value_fn=lambda d: d.air_quality.pm25_1h,
         attrs_fn=lambda d: {
             "region": d.air_quality.region,
@@ -63,10 +64,11 @@ SENSORS: tuple[SgSensorEntityDescription, ...] = (
     ),
     SgSensorEntityDescription(
         key="pm25_24h",
-        name="PM2.5 (24-Hour)",
+        translation_key="pm25_24h",
         device_class=SensorDeviceClass.PM25,
         state_class=SensorStateClass.MEASUREMENT,
         native_unit_of_measurement=CONCENTRATION_MICROGRAMS_PER_CUBIC_METER,
+        suggested_display_precision=0,
         value_fn=lambda d: d.air_quality.pm25_24h,
         attrs_fn=lambda d: {
             "region": d.air_quality.region,
@@ -75,10 +77,11 @@ SENSORS: tuple[SgSensorEntityDescription, ...] = (
     ),
     SgSensorEntityDescription(
         key="pm10_24h",
-        name="PM10 (24-Hour)",
+        translation_key="pm10_24h",
         device_class=SensorDeviceClass.PM10,
         state_class=SensorStateClass.MEASUREMENT,
         native_unit_of_measurement=CONCENTRATION_MICROGRAMS_PER_CUBIC_METER,
+        suggested_display_precision=0,
         value_fn=lambda d: d.air_quality.pm10_24h,
         attrs_fn=lambda d: {
             "region": d.air_quality.region,
@@ -87,9 +90,10 @@ SENSORS: tuple[SgSensorEntityDescription, ...] = (
     ),
     SgSensorEntityDescription(
         key="psi_24h",
-        name="PSI (24-Hour)",
+        translation_key="psi_24h",
         device_class=SensorDeviceClass.AQI,
         state_class=SensorStateClass.MEASUREMENT,
+        suggested_display_precision=0,
         value_fn=lambda d: d.air_quality.psi_24h,
         attrs_fn=lambda d: {
             "region": d.air_quality.region,
@@ -99,7 +103,9 @@ SENSORS: tuple[SgSensorEntityDescription, ...] = (
     ),
     SgSensorEntityDescription(
         key="psi_band",
-        name="Air Quality Band",
+        translation_key="psi_band",
+        device_class=SensorDeviceClass.ENUM,
+        options=PSI_BAND_OPTIONS,
         icon="mdi:air-filter",
         value_fn=lambda d: classify_psi_band(d.air_quality.psi_24h),
         attrs_fn=lambda d: {
@@ -109,47 +115,52 @@ SENSORS: tuple[SgSensorEntityDescription, ...] = (
     ),
     SgSensorEntityDescription(
         key="o3_8h_max",
-        name="Ozone (8-Hour Max)",
+        translation_key="o3_8h_max",
         device_class=SensorDeviceClass.OZONE,
         state_class=SensorStateClass.MEASUREMENT,
         native_unit_of_measurement=CONCENTRATION_MICROGRAMS_PER_CUBIC_METER,
+        suggested_display_precision=0,
         value_fn=lambda d: d.air_quality.o3_8h_max,
         attrs_fn=lambda d: {"region": d.air_quality.region},
     ),
     SgSensorEntityDescription(
         key="no2_1h_max",
-        name="NO₂ (1-Hour Max)",
+        translation_key="no2_1h_max",
         device_class=SensorDeviceClass.NITROGEN_DIOXIDE,
         state_class=SensorStateClass.MEASUREMENT,
         native_unit_of_measurement=CONCENTRATION_MICROGRAMS_PER_CUBIC_METER,
+        suggested_display_precision=0,
         value_fn=lambda d: d.air_quality.no2_1h_max,
         attrs_fn=lambda d: {"region": d.air_quality.region},
     ),
     SgSensorEntityDescription(
         key="so2_24h",
-        name="SO₂ (24-Hour)",
+        translation_key="so2_24h",
         device_class=SensorDeviceClass.SULPHUR_DIOXIDE,
         state_class=SensorStateClass.MEASUREMENT,
         native_unit_of_measurement=CONCENTRATION_MICROGRAMS_PER_CUBIC_METER,
+        suggested_display_precision=0,
         value_fn=lambda d: d.air_quality.so2_24h,
         attrs_fn=lambda d: {"region": d.air_quality.region},
     ),
     SgSensorEntityDescription(
         key="co_8h_max",
-        name="CO (8-Hour Max)",
+        translation_key="co_8h_max",
         device_class=SensorDeviceClass.CO,
         state_class=SensorStateClass.MEASUREMENT,
         native_unit_of_measurement=CONCENTRATION_MILLIGRAMS_PER_CUBIC_METER,
+        suggested_display_precision=2,
         value_fn=lambda d: d.air_quality.co_8h_max,
         attrs_fn=lambda d: {"region": d.air_quality.region},
     ),
     # --- Weather Observations (Nearest Station / Island-Wide) ---
     SgSensorEntityDescription(
         key="temperature",
-        name="Temperature",
+        translation_key="temperature",
         device_class=SensorDeviceClass.TEMPERATURE,
         state_class=SensorStateClass.MEASUREMENT,
         native_unit_of_measurement=UnitOfTemperature.CELSIUS,
+        suggested_display_precision=1,
         value_fn=lambda d: d.temperature.value,
         attrs_fn=lambda d: {
             "station_id": d.temperature.station_id,
@@ -160,10 +171,11 @@ SENSORS: tuple[SgSensorEntityDescription, ...] = (
     ),
     SgSensorEntityDescription(
         key="humidity",
-        name="Humidity",
+        translation_key="humidity",
         device_class=SensorDeviceClass.HUMIDITY,
         state_class=SensorStateClass.MEASUREMENT,
         native_unit_of_measurement=PERCENTAGE,
+        suggested_display_precision=0,
         value_fn=lambda d: d.humidity.value,
         attrs_fn=lambda d: {
             "station_id": d.humidity.station_id,
@@ -174,10 +186,11 @@ SENSORS: tuple[SgSensorEntityDescription, ...] = (
     ),
     SgSensorEntityDescription(
         key="rainfall",
-        name="Rainfall (5-Min)",
+        translation_key="rainfall",
         device_class=SensorDeviceClass.PRECIPITATION,
         state_class=SensorStateClass.MEASUREMENT,
         native_unit_of_measurement=UnitOfPrecipitationDepth.MILLIMETERS,
+        suggested_display_precision=1,
         value_fn=lambda d: d.rainfall.value,
         attrs_fn=lambda d: {
             "station_id": d.rainfall.station_id,
@@ -188,10 +201,11 @@ SENSORS: tuple[SgSensorEntityDescription, ...] = (
     ),
     SgSensorEntityDescription(
         key="wind_speed",
-        name="Wind Speed",
+        translation_key="wind_speed",
         device_class=SensorDeviceClass.WIND_SPEED,
         state_class=SensorStateClass.MEASUREMENT,
         native_unit_of_measurement=UnitOfSpeed.KNOTS,
+        suggested_display_precision=1,
         value_fn=lambda d: d.wind_speed.value,
         attrs_fn=lambda d: {
             "station_id": d.wind_speed.station_id,
@@ -202,10 +216,11 @@ SENSORS: tuple[SgSensorEntityDescription, ...] = (
     ),
     SgSensorEntityDescription(
         key="wind_direction",
-        name="Wind Direction",
+        translation_key="wind_direction",
         device_class=SensorDeviceClass.WIND_DIRECTION,
-        state_class=SensorStateClass.MEASUREMENT,
+        state_class=SensorStateClass.MEASUREMENT_ANGLE,
         native_unit_of_measurement=DEGREE,
+        suggested_display_precision=0,
         value_fn=lambda d: d.wind_direction.value,
         attrs_fn=lambda d: {
             "station_id": d.wind_direction.station_id,
@@ -216,10 +231,11 @@ SENSORS: tuple[SgSensorEntityDescription, ...] = (
     ),
     SgSensorEntityDescription(
         key="uv_index",
-        name="UV Index",
+        translation_key="uv_index",
         icon="mdi:weather-sunny-alert",
         state_class=SensorStateClass.MEASUREMENT,
         native_unit_of_measurement=UV_INDEX,
+        suggested_display_precision=0,
         value_fn=lambda d: d.uv_index,
         attrs_fn=lambda d: {
             "band": classify_uv_band(d.uv_index),
@@ -228,7 +244,7 @@ SENSORS: tuple[SgSensorEntityDescription, ...] = (
     ),
     SgSensorEntityDescription(
         key="two_hour_forecast",
-        name="2-Hour Forecast",
+        translation_key="two_hour_forecast",
         icon="mdi:weather-partly-cloudy",
         value_fn=lambda d: d.two_hour_forecast,
         attrs_fn=lambda d: {
@@ -268,13 +284,8 @@ class SgWeatherAqSensor(CoordinatorEntity[SgWeatherAqCoordinator], SensorEntity)
         super().__init__(coordinator)
         self.entity_description = description
         self._attr_unique_id = f"{entry.entry_id}_{description.key}"
-        self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, entry.entry_id)},
-            name=f"Singapore Weather ({coordinator.location_name})",
-            manufacturer=MANUFACTURER,
-            model="NEA Real-Time Weather & Air Quality",
-            entry_type=DeviceEntryType.SERVICE,
-            configuration_url="https://data.gov.sg",
+        self._attr_device_info = build_device_info(
+            entry.entry_id, coordinator.location_name
         )
 
     @property

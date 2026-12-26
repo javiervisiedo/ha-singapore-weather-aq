@@ -1,9 +1,10 @@
 {
   "domain": "sg_weather_aq",
   "name": "Singapore Weather & Air Quality (data.gov.sg)",
-  "codeowners": ["@javiervisiedo"],
+  "codeowners": ["@visiedo"],
   "config_flow": true,
   "documentation": "https://github.com/javiervisiedo/ha-singapore-weather-aq",
+  "integration_type": "service",
   "iot_class": "cloud_polling",
   "issue_tracker": "https://github.com/javiervisiedo/ha-singapore-weather-aq/issues",
   "requirements": [],

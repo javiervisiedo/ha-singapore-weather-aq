@@ -17,6 +17,7 @@ from .const import (
     DEFAULT_LONGITUDE,
     DEFAULT_NAME,
     DEFAULT_SCAN_INTERVAL_MINUTES,
+    DOMAIN,
 )
 from .coordinator import SgWeatherAqCoordinator
 
@@ -25,11 +26,25 @@ PLATFORMS: list[Platform] = [Platform.WEATHER, Platform.SENSOR]
 type SgWeatherAqConfigEntry = ConfigEntry[SgWeatherAqCoordinator]
 
 
+def get_shared_client(
+    hass: HomeAssistant, api_key: str | None
+) -> SgDataGovClient:
+    """Return a shared SgDataGovClient per API key so entries share rate limits."""
+    domain_data = hass.data.setdefault(DOMAIN, {})
+    clients: dict[str, SgDataGovClient] = domain_data.setdefault("clients", {})
+    key = (api_key or "").strip()
+    client = clients.get(key)
+    if client is None:
+        session = async_get_clientsession(hass)
+        client = SgDataGovClient(session, api_key=key or None)
+        clients[key] = client
+    return client
+
+
 async def async_setup_entry(
     hass: HomeAssistant, entry: SgWeatherAqConfigEntry
 ) -> bool:
     """Set up Singapore Weather & Air Quality from a config entry."""
-    session = async_get_clientsession(hass)
     api_key = entry.options.get(CONF_API_KEY, entry.data.get(CONF_API_KEY))
     scan_interval = entry.options.get(
         CONF_SCAN_INTERVAL,
@@ -40,7 +55,7 @@ async def async_setup_entry(
         entry.options.get(CONF_REGION, entry.data.get(CONF_REGION)) or None
     )
 
-    client = SgDataGovClient(session, api_key=api_key)
+    client = get_shared_client(hass, api_key)
     coordinator = SgWeatherAqCoordinator(
         hass,
         client,

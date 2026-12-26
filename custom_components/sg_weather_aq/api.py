@@ -3,32 +3,49 @@
 from __future__ import annotations
 
 import asyncio
+from collections import deque
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
 import logging
 import math
+import time
 from typing import Any
 
 import aiohttp
 
 from .const import (
     API_BASE_URL,
-    AUTHENTICATED_REQUEST_DELAY,
     COMPASS_TO_DEGREES,
     NEA_CODE_TO_HA_CONDITION,
     NEA_TEXT_TO_HA_CONDITION,
+    RATE_LIMIT_MAX_AUTH,
+    RATE_LIMIT_MAX_UNAUTH,
+    RATE_LIMIT_RETRY_DEFAULT_SECONDS,
+    RATE_LIMIT_RETRY_MAX_SECONDS,
+    RATE_LIMIT_WINDOW_SECONDS,
     REQUEST_TIMEOUT_SECONDS,
-    UNAUTHENTICATED_REQUEST_DELAY,
 )
 
 _LOGGER = logging.getLogger(__name__)
+
+SGT_TZ = timezone(timedelta(hours=8))
 
 
 class SgApiError(Exception):
     """Base error for data.gov.sg API requests."""
 
 
+class SgAuthError(SgApiError):
+    """Raised when data.gov.sg rejects the API key (HTTP 401/403)."""
+
+
 class SgRateLimitError(SgApiError):
     """Raised when data.gov.sg returns HTTP 429 Too Many Requests."""
+
+    def __init__(self, message: str, retry_after: float | None = None) -> None:
+        super().__init__(message)
+        self.retry_after = retry_after
 
 
 @dataclass(slots=True)
@@ -114,6 +131,55 @@ def haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
     return 2 * radius_km * math.asin(math.sqrt(a))
 
 
+def parse_iso_datetime(raw: str | None) -> datetime | None:
+    """Parse an ISO 8601 date or datetime string into an aware datetime."""
+    if not raw or not isinstance(raw, str):
+        return None
+    text = raw.strip()
+    if not text:
+        return None
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    if len(text) == 10 and text[4] == "-" and text[7] == "-":
+        text = f"{text}T00:00:00+08:00"
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=SGT_TZ)
+    return parsed
+
+
+def _pick_latest(
+    items: list[dict[str, Any]],
+    timestamp_keys: tuple[str, ...] = (
+        "hour",
+        "timestamp",
+        "updatedTimestamp",
+        "update_timestamp",
+        "date",
+    ),
+) -> dict[str, Any]:
+    """Return the dict with the newest parseable ISO timestamp, or items[0]."""
+    best_item = items[0]
+    best_ts: datetime | None = None
+
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        item_ts: datetime | None = None
+        for key in timestamp_keys:
+            item_ts = parse_iso_datetime(item.get(key))
+            if item_ts is not None:
+                break
+        if item_ts is not None and (best_ts is None or item_ts > best_ts):
+            best_ts = item_ts
+            best_item = item
+
+    return best_item
+
+
 def map_nea_condition(
     text: str | None = None,
     code: str | None = None,
@@ -130,17 +196,28 @@ def map_nea_condition(
         if condition is None:
             if "thunder" in normalized:
                 condition = "lightning-rainy"
-            elif "heavy" in normalized and ("rain" in normalized or "shower" in normalized):
+            elif "heavy" in normalized and (
+                "rain" in normalized or "shower" in normalized
+            ):
                 condition = "pouring"
-            elif "rain" in normalized or "shower" in normalized:
+            elif (
+                "rain" in normalized
+                or "shower" in normalized
+                or "drizzle" in normalized
+            ):
                 condition = "rainy"
-            elif "haze" in normalized or "hazy" in normalized or "fog" in normalized or "mist" in normalized:
+            elif (
+                "haze" in normalized
+                or "hazy" in normalized
+                or "fog" in normalized
+                or "mist" in normalized
+            ):
                 condition = "fog"
             elif "wind" in normalized:
                 condition = "windy"
             elif "partly cloudy" in normalized:
                 condition = "partlycloudy"
-            elif "cloudy" in normalized:
+            elif "cloudy" in normalized or "overcast" in normalized:
                 condition = "cloudy"
             elif "fair" in normalized or "sunny" in normalized:
                 condition = "clear-night" if "night" in normalized else "sunny"
@@ -208,7 +285,7 @@ def parse_nearest_station_reading(
     if not stations or not readings:
         return StationReading(None)
 
-    latest = readings[0]
+    latest = _pick_latest(readings, ("timestamp",))
     timestamp = latest.get("timestamp")
     values_by_id: dict[str, float] = {}
     for item in latest.get("data") or []:
@@ -240,6 +317,28 @@ def parse_nearest_station_reading(
     return best if best is not None else StationReading(None, timestamp=timestamp)
 
 
+def extract_two_hr_areas(payload: dict[str, Any] | None) -> list[str]:
+    """Return sorted planning area names from a two-hr-forecast payload."""
+    if not payload:
+        return []
+    data = payload.get("data") or {}
+    names = {
+        str(meta["name"])
+        for meta in (data.get("area_metadata") or [])
+        if isinstance(meta, dict) and meta.get("name")
+    }
+    if not names:
+        items = data.get("items") or []
+        if items:
+            latest = _pick_latest(items, ("update_timestamp", "timestamp"))
+            names = {
+                str(entry["area"])
+                for entry in (latest.get("forecasts") or [])
+                if isinstance(entry, dict) and entry.get("area")
+            }
+    return sorted(names)
+
+
 def parse_two_hr_forecast(
     payload: dict[str, Any] | None,
     latitude: float,
@@ -255,12 +354,12 @@ def parse_two_hr_forecast(
     if not items:
         return None, None, None
 
-    latest = items[0]
+    latest = _pick_latest(items, ("update_timestamp", "timestamp"))
     valid_period = (latest.get("valid_period") or {}).get("text")
     forecasts = {
         entry.get("area"): entry.get("forecast")
         for entry in (latest.get("forecasts") or [])
-        if entry.get("area")
+        if isinstance(entry, dict) and entry.get("area")
     }
 
     if preferred_area and preferred_area in forecasts:
@@ -334,7 +433,7 @@ def parse_air_quality(
 
     pm25_items = pm25_data.get("items") or []
     if pm25_items:
-        latest_pm25 = pm25_items[0]
+        latest_pm25 = _pick_latest(pm25_items, ("timestamp", "updatedTimestamp"))
         aq.pm25_timestamp = latest_pm25.get("timestamp")
         one_hr = (latest_pm25.get("readings") or {}).get("pm25_one_hourly") or {}
         val = one_hr.get(region)
@@ -343,7 +442,7 @@ def parse_air_quality(
 
     psi_items = psi_data.get("items") or []
     if psi_items:
-        latest_psi = psi_items[0]
+        latest_psi = _pick_latest(psi_items, ("timestamp", "updatedTimestamp"))
         aq.psi_timestamp = latest_psi.get("timestamp")
         readings = latest_psi.get("readings") or {}
 
@@ -370,17 +469,23 @@ def parse_uv_index(payload: dict[str, Any] | None) -> tuple[float | None, str | 
     records = (payload.get("data") or {}).get("records") or []
     if not records:
         return None, None
-    index_list = records[0].get("index") or []
+
+    latest_rec = _pick_latest(records, ("timestamp", "updatedTimestamp", "date"))
+    index_list = latest_rec.get("index") or []
     if not index_list:
         return None, None
-    latest = index_list[0]
-    val = latest.get("value")
-    return (float(val) if isinstance(val, (int, float)) else None), latest.get("hour")
+
+    latest_entry = _pick_latest(index_list, ("hour", "timestamp"))
+    val = latest_entry.get("value")
+    ts = latest_entry.get("hour") or latest_entry.get("timestamp")
+    return (float(val) if isinstance(val, (int, float)) else None), ts
 
 
 def parse_twenty_four_hr_forecast(
     payload: dict[str, Any] | None,
     region: str,
+    *,
+    now: datetime | None = None,
 ) -> tuple[str | None, str | None, list[ForecastPeriod]]:
     """Parse 24-hour general outlook and regional sub-periods."""
     if not payload:
@@ -389,10 +494,20 @@ def parse_twenty_four_hr_forecast(
     if not records:
         return None, None, []
 
-    rec = records[0]
+    rec = _pick_latest(records, ("updatedTimestamp", "timestamp", "date"))
     general = rec.get("general") or {}
-    general_text = (general.get("forecast") or {}).get("text")
-    valid_text = (general.get("validPeriod") or {}).get("text")
+    gen_fc = general.get("forecast")
+    if isinstance(gen_fc, dict):
+        general_text = gen_fc.get("text")
+    elif isinstance(gen_fc, str):
+        general_text = gen_fc
+    else:
+        general_text = None
+
+    valid_period_obj = general.get("validPeriod") or general.get("valid_period") or {}
+    valid_text = (
+        valid_period_obj.get("text") if isinstance(valid_period_obj, dict) else None
+    )
     temp = general.get("temperature") or {}
     humidity = general.get("relativeHumidity") or {}
     wind = general.get("wind") or {}
@@ -408,23 +523,68 @@ def parse_twenty_four_hr_forecast(
 
     periods_out: list[ForecastPeriod] = []
     for period in rec.get("periods") or []:
-        tp = period.get("timePeriod") or {}
+        if not isinstance(period, dict):
+            continue
+        tp = (
+            period.get("timePeriod")
+            or period.get("time")
+            or period.get("validPeriod")
+            or {}
+        )
+        if not isinstance(tp, dict):
+            continue
         start = tp.get("start")
         if not start:
             continue
-        reg_fc = (period.get("regions") or {}).get(region) or {}
-        code = reg_fc.get("code")
-        text = reg_fc.get("text")
+
+        if now is not None:
+            end_dt = parse_iso_datetime(tp.get("end"))
+            if end_dt is not None and end_dt <= now:
+                continue
+
+        start_dt = parse_iso_datetime(start)
+        is_night = False
+        if start_dt is not None:
+            sgt_hour = start_dt.astimezone(SGT_TZ).hour
+            is_night = sgt_hour < 7 or sgt_hour >= 19
+
+        reg_fc = (period.get("regions") or {}).get(region)
+        if isinstance(reg_fc, dict):
+            code = reg_fc.get("code")
+            text = reg_fc.get("text") or reg_fc.get("forecast")
+        elif isinstance(reg_fc, str):
+            code = None
+            text = reg_fc
+        else:
+            code = None
+            text = None
+
         periods_out.append(
             ForecastPeriod(
                 datetime=start,
-                condition=map_nea_condition(text=text, code=code),
+                condition=map_nea_condition(text=text, code=code, is_night=is_night),
                 native_text=text,
                 native_code=code,
-                temp_high=float(temp["high"]) if isinstance(temp.get("high"), (int, float)) else None,
-                temp_low=float(temp["low"]) if isinstance(temp.get("low"), (int, float)) else None,
-                humidity_high=float(humidity["high"]) if isinstance(humidity.get("high"), (int, float)) else None,
-                humidity_low=float(humidity["low"]) if isinstance(humidity.get("low"), (int, float)) else None,
+                temp_high=(
+                    float(temp["high"])
+                    if isinstance(temp.get("high"), (int, float))
+                    else None
+                ),
+                temp_low=(
+                    float(temp["low"])
+                    if isinstance(temp.get("low"), (int, float))
+                    else None
+                ),
+                humidity_high=(
+                    float(humidity["high"])
+                    if isinstance(humidity.get("high"), (int, float))
+                    else None
+                ),
+                humidity_low=(
+                    float(humidity["low"])
+                    if isinstance(humidity.get("low"), (int, float))
+                    else None
+                ),
                 wind_speed_kmh=wind_speed_avg,
                 wind_bearing=COMPASS_TO_DEGREES.get(wind_dir),
                 period_text=tp.get("text"),
@@ -442,12 +602,38 @@ def parse_four_day_outlook(payload: dict[str, Any] | None) -> list[ForecastPerio
     if not records:
         return []
 
+    latest_rec = _pick_latest(records, ("updatedTimestamp", "timestamp", "date"))
     out: list[ForecastPeriod] = []
-    for item in records[0].get("forecasts") or []:
-        ts = item.get("timestamp")
-        if not ts:
+    for item in latest_rec.get("forecasts") or []:
+        if not isinstance(item, dict):
             continue
-        fc = item.get("forecast") or {}
+        raw_dt = item.get("timestamp") or item.get("date")
+        if not raw_dt or not isinstance(raw_dt, str):
+            continue
+        raw_dt = raw_dt.strip()
+        if len(raw_dt) == 10 and raw_dt[4] == "-" and raw_dt[7] == "-":
+            raw_dt = f"{raw_dt}T00:00:00+08:00"
+
+        fc = item.get("forecast")
+        if isinstance(fc, dict):
+            code = fc.get("code")
+            text = fc.get("text")
+            summary = fc.get("summary") or item.get("summary")
+        elif isinstance(fc, str):
+            code = None
+            text = fc
+            summary = item.get("summary")
+        else:
+            code = None
+            text = None
+            summary = item.get("summary")
+
+        condition = (
+            map_nea_condition(code=code)
+            or map_nea_condition(text=summary)
+            or map_nea_condition(text=text)
+        )
+
         temp = item.get("temperature") or {}
         humidity = item.get("relativeHumidity") or {}
         wind = item.get("wind") or {}
@@ -462,20 +648,85 @@ def parse_four_day_outlook(payload: dict[str, Any] | None) -> list[ForecastPerio
             )
         out.append(
             ForecastPeriod(
-                datetime=ts,
-                condition=map_nea_condition(text=fc.get("text"), code=fc.get("code")),
-                native_text=fc.get("text"),
-                native_code=fc.get("code"),
-                summary=fc.get("summary"),
-                temp_high=float(temp["high"]) if isinstance(temp.get("high"), (int, float)) else None,
-                temp_low=float(temp["low"]) if isinstance(temp.get("low"), (int, float)) else None,
-                humidity_high=float(humidity["high"]) if isinstance(humidity.get("high"), (int, float)) else None,
-                humidity_low=float(humidity["low"]) if isinstance(humidity.get("low"), (int, float)) else None,
+                datetime=raw_dt,
+                condition=condition,
+                native_text=text,
+                native_code=code,
+                summary=summary,
+                temp_high=(
+                    float(temp["high"])
+                    if isinstance(temp.get("high"), (int, float))
+                    else None
+                ),
+                temp_low=(
+                    float(temp["low"])
+                    if isinstance(temp.get("low"), (int, float))
+                    else None
+                ),
+                humidity_high=(
+                    float(humidity["high"])
+                    if isinstance(humidity.get("high"), (int, float))
+                    else None
+                ),
+                humidity_low=(
+                    float(humidity["low"])
+                    if isinstance(humidity.get("low"), (int, float))
+                    else None
+                ),
                 wind_speed_kmh=wind_speed_avg,
                 wind_bearing=COMPASS_TO_DEGREES.get(wind_dir),
             )
         )
     return out
+
+
+class SlidingWindowRateLimiter:
+    """Async sliding-window rate limiter using monotonic timestamps."""
+
+    def __init__(
+        self,
+        max_requests: int,
+        window_seconds: float,
+        *,
+        clock: Callable[[], float] = time.monotonic,
+        sleeper: Callable[[float], Awaitable[Any]] = asyncio.sleep,
+    ) -> None:
+        self._max_requests = max_requests
+        self._window_seconds = window_seconds
+        self._clock = clock
+        self._sleeper = sleeper
+        self._timestamps: deque[float] = deque()
+        self._lock = asyncio.Lock()
+
+    async def acquire(self) -> None:
+        """Wait only if the sliding window is full, then record a request slot."""
+        async with self._lock:
+            now = self._clock()
+            cutoff = now - self._window_seconds
+            while self._timestamps and self._timestamps[0] <= cutoff:
+                self._timestamps.popleft()
+
+            if len(self._timestamps) >= self._max_requests:
+                wait_time = (self._timestamps[0] + self._window_seconds) - now
+                if wait_time > 0:
+                    await self._sleeper(wait_time)
+                now = self._clock()
+                cutoff = now - self._window_seconds
+                while self._timestamps and self._timestamps[0] <= cutoff:
+                    self._timestamps.popleft()
+
+            self._timestamps.append(now)
+
+
+def _parse_retry_after(header_value: str | None) -> float | None:
+    """Parse a numeric Retry-After header value in seconds."""
+    if not header_value:
+        return None
+    try:
+        val = float(header_value.strip())
+    except ValueError:
+        return None
+    return val if val >= 0 else None
 
 
 class SgDataGovClient:
@@ -485,46 +736,88 @@ class SgDataGovClient:
         self,
         session: aiohttp.ClientSession,
         api_key: str | None = None,
+        *,
+        rate_limiter: SlidingWindowRateLimiter | None = None,
+        sleeper: Callable[[float], Awaitable[Any]] = asyncio.sleep,
     ) -> None:
         self._session = session
         self._api_key = api_key.strip() if api_key else None
-        self._request_delay = (
-            AUTHENTICATED_REQUEST_DELAY
-            if self._api_key
-            else UNAUTHENTICATED_REQUEST_DELAY
+        self._sleeper = sleeper
+        self._rate_limiter = rate_limiter or SlidingWindowRateLimiter(
+            max_requests=(
+                RATE_LIMIT_MAX_AUTH if self._api_key else RATE_LIMIT_MAX_UNAUTH
+            ),
+            window_seconds=RATE_LIMIT_WINDOW_SECONDS,
+            sleeper=sleeper,
         )
-        self._lock = asyncio.Lock()
 
-    async def fetch_endpoint(self, endpoint: str) -> dict[str, Any]:
-        """Fetch a single data.gov.sg v2 real-time endpoint with pacing."""
+    async def _request_once(self, endpoint: str) -> dict[str, Any]:
+        """Execute a single rate-limited HTTP GET against data.gov.sg."""
         url = f"{API_BASE_URL}/{endpoint}"
         headers: dict[str, str] = {"Accept": "application/json"}
         if self._api_key:
             headers["x-api-key"] = self._api_key
 
-        async with self._lock:
-            try:
-                async with self._session.get(
-                    url,
-                    headers=headers,
-                    timeout=aiohttp.ClientTimeout(total=REQUEST_TIMEOUT_SECONDS),
-                ) as resp:
-                    if resp.status == 429:
-                        raise SgRateLimitError(
-                            f"Rate limited (HTTP 429) on endpoint '{endpoint}'"
-                        )
-                    if resp.status >= 400:
-                        raise SgApiError(
-                            f"HTTP {resp.status} fetching '{endpoint}'"
-                        )
-                    payload = await resp.json()
-                    if not isinstance(payload, dict) or payload.get("code") not in (0, None):
-                        raise SgApiError(
-                            f"Unexpected response for '{endpoint}': {payload.get('errorMsg') if isinstance(payload, dict) else 'non-JSON'}"
-                        )
-                    return payload
-            except (aiohttp.ClientError, TimeoutError) as err:
-                raise SgApiError(f"Connection error on '{endpoint}': {err}") from err
-            finally:
-                if self._request_delay > 0:
-                    await asyncio.sleep(self._request_delay)
+        await self._rate_limiter.acquire()
+
+        try:
+            async with self._session.get(
+                url,
+                headers=headers,
+                timeout=aiohttp.ClientTimeout(total=REQUEST_TIMEOUT_SECONDS),
+            ) as resp:
+                if resp.status in (401, 403):
+                    raise SgAuthError(
+                        f"Authentication failed (HTTP {resp.status}) on endpoint '{endpoint}'"
+                    )
+                if resp.status == 429:
+                    retry_after = _parse_retry_after(resp.headers.get("Retry-After"))
+                    raise SgRateLimitError(
+                        f"Rate limited (HTTP 429) on endpoint '{endpoint}'",
+                        retry_after=retry_after,
+                    )
+                if resp.status >= 400:
+                    raise SgApiError(f"HTTP {resp.status} fetching '{endpoint}'")
+
+                try:
+                    payload = await resp.json(content_type=None)
+                except (ValueError, aiohttp.ContentTypeError) as err:
+                    raise SgApiError(
+                        f"Invalid JSON payload on endpoint '{endpoint}': {err}"
+                    ) from err
+
+                if (
+                    not isinstance(payload, dict)
+                    or payload.get("code") not in (0, 1, None, 200)
+                    or bool(payload.get("errorMsg"))
+                    or not isinstance(payload.get("data"), dict)
+                ):
+                    error_msg = (
+                        payload.get("errorMsg")
+                        if isinstance(payload, dict)
+                        else "non-dict payload"
+                    )
+                    code = payload.get("code") if isinstance(payload, dict) else None
+                    raise SgApiError(
+                        f"Unexpected response on '{endpoint}' (code={code}): {error_msg}"
+                    )
+                return payload
+        except (aiohttp.ClientError, TimeoutError) as err:
+            raise SgApiError(f"Connection error on '{endpoint}': {err}") from err
+
+    async def fetch_endpoint(self, endpoint: str) -> dict[str, Any]:
+        """Fetch an endpoint with a single automatic retry on HTTP 429."""
+        try:
+            return await self._request_once(endpoint)
+        except SgRateLimitError as err:
+            delay = min(
+                err.retry_after
+                if err.retry_after is not None
+                else RATE_LIMIT_RETRY_DEFAULT_SECONDS,
+                RATE_LIMIT_RETRY_MAX_SECONDS,
+            )
+            _LOGGER.debug(
+                "HTTP 429 on '%s'; retrying once after %.1fs", endpoint, delay
+            )
+            await self._sleeper(delay)
+            return await self._request_once(endpoint)

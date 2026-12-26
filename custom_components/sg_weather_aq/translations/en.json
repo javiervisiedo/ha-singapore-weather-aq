@@ -12,14 +12,23 @@
           "scan_interval": "Update Interval (minutes)",
           "api_key": "data.gov.sg API Key (optional)"
         }
+      },
+      "reauth_confirm": {
+        "title": "Re-authenticate data.gov.sg API Key",
+        "description": "data.gov.sg rejected your configured API key. Enter a valid API key, or leave it blank to use unauthenticated public access.",
+        "data": {
+          "api_key": "data.gov.sg API Key (optional)"
+        }
       }
     },
     "error": {
       "cannot_connect": "Could not connect to data.gov.sg. Please check your network and try again.",
+      "invalid_auth": "data.gov.sg rejected the API key. Check your key or leave it blank for public access.",
       "rate_limited": "data.gov.sg rate-limited the request (HTTP 429). Wait a moment or provide a free API key."
     },
     "abort": {
-      "already_configured": "This location is already configured."
+      "already_configured": "This location is already configured.",
+      "reauth_successful": "Re-authentication succeeded."
     }
   },
   "options": {
@@ -28,9 +37,79 @@
         "title": "Singapore Weather & Air Quality Options",
         "data": {
           "region": "Air Quality Region",
+          "area": "2-Hour Forecast Planning Area",
           "scan_interval": "Update Interval (minutes)",
           "api_key": "data.gov.sg API Key (optional)"
         }
+      }
+    },
+    "error": {
+      "cannot_connect": "Could not connect to data.gov.sg. Please check your network and try again.",
+      "invalid_auth": "data.gov.sg rejected the API key. Check your key or leave it blank for public access.",
+      "rate_limited": "data.gov.sg rate-limited the request (HTTP 429). Wait a moment or provide a free API key."
+    }
+  },
+  "selector": {
+    "region": {
+      "options": {
+        "auto": "Auto (nearest region)",
+        "north": "North",
+        "south": "South",
+        "east": "East",
+        "west": "West",
+        "central": "Central"
+      }
+    }
+  },
+  "entity": {
+    "sensor": {
+      "pm25_1h": {
+        "name": "PM2.5 (1-Hour)"
+      },
+      "pm25_24h": {
+        "name": "PM2.5 (24-Hour)"
+      },
+      "pm10_24h": {
+        "name": "PM10 (24-Hour)"
+      },
+      "psi_24h": {
+        "name": "PSI (24-Hour)"
+      },
+      "psi_band": {
+        "name": "Air Quality Band"
+      },
+      "o3_8h_max": {
+        "name": "Ozone (8-Hour Max)"
+      },
+      "no2_1h_max": {
+        "name": "NO₂ (1-Hour Max)"
+      },
+      "so2_24h": {
+        "name": "SO₂ (24-Hour)"
+      },
+      "co_8h_max": {
+        "name": "CO (8-Hour Max)"
+      },
+      "temperature": {
+        "name": "Temperature"
+      },
+      "humidity": {
+        "name": "Humidity"
+      },
+      "rainfall": {
+        "name": "Rainfall (5-Min)"
+      },
+      "wind_speed": {
+        "name": "Wind Speed"
+      },
+      "wind_direction": {
+        "name": "Wind Direction"
+      },
+      "uv_index": {
+        "name": "UV Index"
+      },
+      "two_hour_forecast": {
+        "name": "2-Hour Forecast"
       }
     }
   }
