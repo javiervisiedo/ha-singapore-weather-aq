@@ -13,8 +13,6 @@ from homeassistant.components.sensor import (
     SensorStateClass,
 )
 from homeassistant.const import (
-    CONCENTRATION_MICROGRAMS_PER_CUBIC_METER,
-    CONCENTRATION_MILLIGRAMS_PER_CUBIC_METER,
     DEGREE,
     PERCENTAGE,
     UV_INDEX,
@@ -22,6 +20,17 @@ from homeassistant.const import (
     UnitOfSpeed,
     UnitOfTemperature,
 )
+
+try:
+    from homeassistant.const import UnitOfDensity
+
+    UNIT_UG_M3 = UnitOfDensity.MICROGRAMS_PER_CUBIC_METER
+    UNIT_MG_M3 = UnitOfDensity.MILLIGRAMS_PER_CUBIC_METER
+except ImportError:  # Home Assistant < 2026.8
+    from homeassistant.const import (
+        CONCENTRATION_MICROGRAMS_PER_CUBIC_METER as UNIT_UG_M3,
+        CONCENTRATION_MILLIGRAMS_PER_CUBIC_METER as UNIT_MG_M3,
+    )
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
@@ -53,7 +62,7 @@ SENSORS: tuple[SgSensorEntityDescription, ...] = (
         translation_key="pm25_1h",
         device_class=SensorDeviceClass.PM25,
         state_class=SensorStateClass.MEASUREMENT,
-        native_unit_of_measurement=CONCENTRATION_MICROGRAMS_PER_CUBIC_METER,
+        native_unit_of_measurement=UNIT_UG_M3,
         suggested_display_precision=0,
         value_fn=lambda d: d.air_quality.pm25_1h,
         attrs_fn=lambda d: {
@@ -79,7 +88,7 @@ SENSORS: tuple[SgSensorEntityDescription, ...] = (
         translation_key="pm25_24h",
         device_class=SensorDeviceClass.PM25,
         state_class=SensorStateClass.MEASUREMENT,
-        native_unit_of_measurement=CONCENTRATION_MICROGRAMS_PER_CUBIC_METER,
+        native_unit_of_measurement=UNIT_UG_M3,
         suggested_display_precision=0,
         value_fn=lambda d: d.air_quality.pm25_24h,
         attrs_fn=lambda d: {
@@ -92,7 +101,7 @@ SENSORS: tuple[SgSensorEntityDescription, ...] = (
         translation_key="pm10_24h",
         device_class=SensorDeviceClass.PM10,
         state_class=SensorStateClass.MEASUREMENT,
-        native_unit_of_measurement=CONCENTRATION_MICROGRAMS_PER_CUBIC_METER,
+        native_unit_of_measurement=UNIT_UG_M3,
         suggested_display_precision=0,
         value_fn=lambda d: d.air_quality.pm10_24h,
         attrs_fn=lambda d: {
@@ -130,7 +139,7 @@ SENSORS: tuple[SgSensorEntityDescription, ...] = (
         translation_key="o3_8h_max",
         device_class=SensorDeviceClass.OZONE,
         state_class=SensorStateClass.MEASUREMENT,
-        native_unit_of_measurement=CONCENTRATION_MICROGRAMS_PER_CUBIC_METER,
+        native_unit_of_measurement=UNIT_UG_M3,
         suggested_display_precision=0,
         value_fn=lambda d: d.air_quality.o3_8h_max,
         attrs_fn=lambda d: {"region": d.air_quality.region},
@@ -140,7 +149,7 @@ SENSORS: tuple[SgSensorEntityDescription, ...] = (
         translation_key="no2_1h_max",
         device_class=SensorDeviceClass.NITROGEN_DIOXIDE,
         state_class=SensorStateClass.MEASUREMENT,
-        native_unit_of_measurement=CONCENTRATION_MICROGRAMS_PER_CUBIC_METER,
+        native_unit_of_measurement=UNIT_UG_M3,
         suggested_display_precision=0,
         value_fn=lambda d: d.air_quality.no2_1h_max,
         attrs_fn=lambda d: {"region": d.air_quality.region},
@@ -150,7 +159,7 @@ SENSORS: tuple[SgSensorEntityDescription, ...] = (
         translation_key="so2_24h",
         device_class=SensorDeviceClass.SULPHUR_DIOXIDE,
         state_class=SensorStateClass.MEASUREMENT,
-        native_unit_of_measurement=CONCENTRATION_MICROGRAMS_PER_CUBIC_METER,
+        native_unit_of_measurement=UNIT_UG_M3,
         suggested_display_precision=0,
         value_fn=lambda d: d.air_quality.so2_24h,
         attrs_fn=lambda d: {"region": d.air_quality.region},
@@ -160,7 +169,7 @@ SENSORS: tuple[SgSensorEntityDescription, ...] = (
         translation_key="co_8h_max",
         device_class=SensorDeviceClass.CO,
         state_class=SensorStateClass.MEASUREMENT,
-        native_unit_of_measurement=CONCENTRATION_MILLIGRAMS_PER_CUBIC_METER,
+        native_unit_of_measurement=UNIT_MG_M3,
         suggested_display_precision=2,
         value_fn=lambda d: d.air_quality.co_8h_max,
         attrs_fn=lambda d: {"region": d.air_quality.region},
