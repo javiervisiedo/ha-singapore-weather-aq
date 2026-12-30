@@ -334,7 +334,18 @@ class TestCoordinatorAndEntities(unittest.IsolatedAsyncioTestCase):
             latitude=1.35,
             longitude=103.82,
         )
-        coord.data = api.SgWeatherAqData(area="Bedok", region="east", uv_index=0.0)
+        coord.data = api.SgWeatherAqData(
+            area="Bedok",
+            region="east",
+            uv_index=0.0,
+            temperature=api.StationReading(
+                value=29.5,
+                station_id="S108",
+                station_name="Marina Barrage",
+                distance_km=1.42,
+                timestamp="2026-12-30T15:00:00+08:00",
+            ),
+        )
         entry.runtime_data = coord
 
         diag = await diagnostics.async_get_config_entry_diagnostics(hass, entry)
@@ -343,6 +354,11 @@ class TestCoordinatorAndEntities(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(diag["entry"]["data"]["longitude"], "**REDACTED**")
         self.assertEqual(diag["entry"]["options"]["api_key"], "**REDACTED**")
         self.assertEqual(diag["coordinator"]["data"]["area"], "Bedok")
+        temp_diag = diag["coordinator"]["data"]["temperature"]
+        self.assertEqual(temp_diag["value"], 29.5)
+        self.assertEqual(temp_diag["station_id"], "**REDACTED**")
+        self.assertEqual(temp_diag["station_name"], "**REDACTED**")
+        self.assertEqual(temp_diag["distance_km"], "**REDACTED**")
 
 
 if __name__ == "__main__":

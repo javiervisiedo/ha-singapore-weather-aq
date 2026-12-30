@@ -269,9 +269,15 @@ def install_stubs() -> None:
     diag_mod = types.ModuleType("homeassistant.components.diagnostics")
 
     def async_redact_data(data: dict[str, Any], to_redact: set[str]) -> dict[str, Any]:
-        return {
-            k: ("**REDACTED**" if k in to_redact else v) for k, v in data.items()
-        }
+        result: dict[str, Any] = {}
+        for k, v in data.items():
+            if k in to_redact:
+                result[k] = "**REDACTED**"
+            elif isinstance(v, dict):
+                result[k] = async_redact_data(v, to_redact)
+            else:
+                result[k] = v
+        return result
 
     diag_mod.async_redact_data = async_redact_data
     sys.modules["homeassistant.components.diagnostics"] = diag_mod

@@ -12,7 +12,14 @@ from homeassistant.core import HomeAssistant
 from . import SgWeatherAqConfigEntry
 from .const import CONF_API_KEY
 
-TO_REDACT = {CONF_API_KEY, CONF_LATITUDE, CONF_LONGITUDE}
+TO_REDACT = {
+    CONF_API_KEY,
+    CONF_LATITUDE,
+    CONF_LONGITUDE,
+    "station_id",
+    "station_name",
+    "distance_km",
+}
 
 
 async def async_get_config_entry_diagnostics(
@@ -24,24 +31,27 @@ async def async_get_config_entry_diagnostics(
 
     summary: dict[str, Any] = {}
     if data is not None:
-        summary = {
-            "area": data.area,
-            "region": data.region,
-            "condition": data.condition,
-            "two_hour_forecast": data.two_hour_forecast,
-            "two_hour_valid_period": data.two_hour_valid_period,
-            "twenty_four_hour_forecast": data.twenty_four_hour_forecast,
-            "uv_index": data.uv_index,
-            "uv_timestamp": data.uv_timestamp,
-            "temperature": asdict(data.temperature),
-            "humidity": asdict(data.humidity),
-            "rainfall": asdict(data.rainfall),
-            "wind_speed": asdict(data.wind_speed),
-            "wind_direction": asdict(data.wind_direction),
-            "air_quality": asdict(data.air_quality),
-            "hourly_forecast_count": len(data.hourly_forecast),
-            "daily_forecast_count": len(data.daily_forecast),
-        }
+        summary = async_redact_data(
+            {
+                "area": data.area,
+                "region": data.region,
+                "condition": data.condition,
+                "two_hour_forecast": data.two_hour_forecast,
+                "two_hour_valid_period": data.two_hour_valid_period,
+                "twenty_four_hour_forecast": data.twenty_four_hour_forecast,
+                "uv_index": data.uv_index,
+                "uv_timestamp": data.uv_timestamp,
+                "temperature": asdict(data.temperature),
+                "humidity": asdict(data.humidity),
+                "rainfall": asdict(data.rainfall),
+                "wind_speed": asdict(data.wind_speed),
+                "wind_direction": asdict(data.wind_direction),
+                "air_quality": asdict(data.air_quality),
+                "hourly_forecast_count": len(data.hourly_forecast),
+                "daily_forecast_count": len(data.daily_forecast),
+            },
+            TO_REDACT,
+        )
 
     return {
         "entry": {
